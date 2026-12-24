@@ -36,21 +36,27 @@ REPO_URL = "https://github.com/jobbie-bot/Summer-2027-Tech-Internships"
 ASSET_URL = "https://raw.githubusercontent.com/jobbie-bot/Summer-2027-Tech-Internships/main/assets/"
 USER_AGENT = f"jobbie-internships-readme/1.0 (+{REPO_URL})"
 JOBBIE_URL_PREFIX = "https://jobbie.bot/"
+# getajob.now is Jobbie's short, memorable domain; it redirects to jobbie.bot
+# keeping both the path and the query string, so every CTA goes through it.
+CTA_BASE = "https://getajob.now/"
+UTM = "utm_source=github&utm_medium=readme&utm_campaign=internships_list"
+# Landing page CTAs; utm_content says which one was clicked.
+CTA_URL = CTA_BASE + "?" + UTM + "&utm_content={where}"
 # The Apply button: sign up with the job remembered, so it is waiting in the
 # new account's saved jobs (the app saves it once the account exists).
-APPLY_URL = "https://jobbie.bot/register?job={id}&utm_source=github&utm_campaign=internships_list"
+APPLY_URL = CTA_BASE + "register?job={id}&" + UTM + "&utm_content=row_apply"
 PUBLIC_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 TIMEOUT_SECONDS = 30
 # Bump whenever the filter or the rendered layout changes, so the next run
 # re-renders even if the feed's ETag has not moved.
-RENDER_VERSION = "6"
+RENDER_VERSION = "7"
 
-# The feed lists every US internship Jobbie can apply to; this README is the
-# tech slice of it. A title that names a technical discipline outright
-# (STRONG_TECH) is tech whatever else it says; one that only hints at it
-# (TECH_HINT) is tech unless it also names a plainly non-technical field
-# ("Social Media Analytics Intern" is a marketing intern). --all lists the
-# whole feed instead.
+# The feed lists every US internship Jobbie can apply to. Each title is put in
+# exactly one section, tech first. A title that names a technical discipline
+# outright (STRONG_TECH) is tech whatever else it says; one that only hints at
+# it (TECH_HINT) is tech unless it also names a plainly non-technical field
+# ("Social Media Analytics Intern" is a marketing intern). --tech-only lists
+# the tech section alone.
 STRONG_TECH = re.compile(
     r"software|engineer|developer|programm|data scien|data engineer|data analy|"
     r"machine learning|\bml\b|\bai\b|artificial intelligence|\bnlp\b|computer vision|"
@@ -60,7 +66,7 @@ STRONG_TECH = re.compile(
     r"information technology|information systems|network|robotic|autonom|computer|"
     r"electrical|electronic|mechatronic|controls|signal|\brf\b|wireless|database|sql|python|java|"
     r"test engineer|validation engineer|verification|sales engineer|technical program|\btpm\b|"
-    r"game dev|research scientist|statistic|simulation|\bgis\b|compiler|perception|desktop support|"
+    r"game dev|application development|research scientist|statistic|simulation|\bgis\b|compiler|perception|desktop support|"
     r"web design|tableau|product manag|product design",
     re.I,
 )
@@ -94,47 +100,177 @@ def is_tech(title: str) -> bool:
         return True
     return bool(TECH_HINT.search(title)) and not NON_TECH.search(title)
 
+
+# Non-tech sections, tried in order after the tech check; the first match wins
+# and anything left over lands in the last section. Marketing is tried before
+# science so "Pharma Marketing Intern" reads as marketing, and plainly financial
+# titles before science so "Equity Research Analyst" reads as finance.
+MARKETING = re.compile(
+    r"marketing|brand|communications|public relations|\bpr\b|advertis|social media|social content|"
+    r"content|media|video|photo|graphic|creative|design|broadcast|journalis|editorial|copywrit|"
+    r"merchandis|ecommerce|e-commerce|growth",
+    re.I,
+)
+FINANCE = re.compile(
+    r"financ|accounting|audit|\btax\b|banking|investment|equity research|fp&a|underwrit|actuar|"
+    r"billing|treasury",
+    re.I,
+)
+SCIENCE_HEALTH = re.compile(
+    r"clinical|nurs|pharm|medical|medicine|patient|therap|counsel|social work|behavior|health|"
+    r"case management|science|scientist|chemi|biolog|bioinformatic|bioprocess|biotech|genomic|"
+    r"molecular|protein|cell\b|cell line|drug|formulation|analytical|\blab\b|laboratory|"
+    r"regulatory|r&d|research|optic|physics|environmental|energy|sustainability|ecolog|"
+    r"neuro|immunolog|physiolog|in vivo|toxicolog|quality|metrology",
+    re.I,
+)
+BUSINESS = re.compile(
+    r"invest|wealth|capital|insurance|claims?\b|risk|credit|economic|consult|strategy|business|"
+    r"operations|supply chain|logistics|procurement|purchasing|project|program|product|"
+    r"sales|account|partnership|customer|commercial|real estate|leasing|property|retail|"
+    r"analyst|management",
+    re.I,
+)
+
+# (key, short name for the in-section CTA, heading, blurb). Headings are
+# keyword-rich on purpose, since GitHub and search engines index them.
+SECTIONS = [
+    ("tech", "tech", "Software Engineering, Data & Tech Internships",
+     "Software engineering (SWE), data science, machine learning / AI, cybersecurity, "
+     "hardware, IT, quant and product roles."),
+    ("business", "finance & business", "Finance, Business & Operations Internships",
+     "Investment banking, accounting, consulting, sales, supply chain, operations and "
+     "product / project management roles."),
+    ("marketing", "marketing & design", "Marketing, Media & Design Internships",
+     "Marketing, communications, PR, social media, content, video, photo and design roles."),
+    ("science", "science & healthcare", "Science, Healthcare & Research Internships",
+     "Research, R&D, biotech, pharmacy, clinical, healthcare, environmental and "
+     "lab-science roles."),
+    ("other", "", "More Internships: HR, Legal, Education, Government & Nonprofit",
+     "Everything else: people & HR, legal, policy, education, community and nonprofit roles."),
+]
+
+
+def category(title: str) -> str:
+    if is_tech(title):
+        return "tech"
+    if MARKETING.search(title):
+        return "marketing"
+    if FINANCE.search(title):
+        return "business"
+    if SCIENCE_HEALTH.search(title):
+        return "science"
+    if BUSINESS.search(title):
+        return "business"
+    return "other"
+
+
+def github_anchor(heading: str) -> str:
+    """The id GitHub gives a Markdown heading, so the contents links resolve."""
+    slug = re.sub(r"[^\w\- ]", "", heading.lower())
+    return slug.replace(" ", "-")
+
+
+def cta_url(where: str) -> str:
+    return CTA_URL.format(where=where)
+
+
 HEADER = """<p align="center">
-  <a href="https://jobbie.bot">
+  <a href="{cta_logo}">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="assets/jobbie-lockup-on-dark.png">
-      <img src="assets/jobbie-lockup.png" alt="Jobbie" width="170">
+      <img src="assets/jobbie-lockup.png" alt="Jobbie: AI that applies to jobs for you" width="170">
     </picture>
   </a>
 </p>
 
-<h1 align="center">Summer 2027 &amp; Fall 2026 Tech Internships</h1>
+<h1 align="center">Summer 2027 Internships &amp; Fall 2026 Co-ops</h1>
 
 <p align="center">
-  An automatically refreshed list of <b>US tech internships and co-ops</b>, newest first.<br>
-  Every row links to the real posting on the employer's own careers site.
+  <b>{count} open US internships</b> in software engineering, data science, AI/ML, finance,
+  marketing, design, research and more, newest first.<br>
+  Updated every 6 hours. Every row links to the real posting on the employer's own careers site.
 </p>
 
 <p align="center">
-  <a href="https://jobbie.bot"><b>Apply to all of them in one click with Jobbie →</b></a>
+  <a href="{cta_hero}">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/cta-on-dark.svg">
+      <img src="assets/cta.svg" alt="Apply to every internship with Jobbie" height="48">
+    </picture>
+  </a>
+  <br>
+  <sub>Free to start at <a href="{cta_hero_text}"><b>getajob.now</b></a>. Jobbie tailors your resume and submits the applications for you.</sub>
 </p>
 
-## What is Jobbie?
+<p align="center">
+  <sub>⭐ <b>Star this repo</b> to keep the list one click away for the whole Summer 2027 recruiting season.</sub>
+</p>
 
-[Jobbie](https://jobbie.bot) is an AI job-search agent. You tell it the roles, locations
-and pay you want; it finds matching postings across Greenhouse, Lever, Workday, Ashby,
-Workable and more, tailors your resume to each one, answers the application questions
-and submits on the employer's own careers site. Interview invitations and offers land in
-one inbox, and Autopilot keeps applying while you sleep.
+## Contents
 
-- **Every link below is live.** The list is rebuilt from Jobbie's public feed every 6 hours;
-  nothing is hand-edited and nothing stale stays up.
-- **Tech roles only:** software, data, ML/AI, security, hardware, IT, quant and the like.
-- **Apply with Jobbie:** the button in the last column creates your account with that job
-  already saved, and Jobbie applies for you.
-- Spotted a problem with a row? Open an issue and include the link.
+{toc}
+- [Apply to all of these in one click](#apply-to-all-of-these-in-one-click)
+- [FAQ](#faq)
+
+## Apply to all of these in one click
+
+Applying to internships is a numbers game, and every application means re-typing the
+same resume into another Workday form. [**Jobbie**]({cta_about}) is an AI job-search
+agent that does it for you:
+
+1. **Tell it what you want:** roles, locations, pay, start date.
+2. **It finds matches** across Greenhouse, Lever, Workday, Ashby, Workable and more,
+   including every posting on this list.
+3. **It applies for you:** tailors your resume to each posting, answers the application
+   questions and submits on the employer's own careers site.
+4. **You get the interviews:** invitations and offers land in one inbox, and Autopilot
+   keeps applying while you sleep.
+
+**👉 [Start applying at getajob.now]({cta_about_button})**, or press the **Apply** button
+on any row below: it creates your account with that internship already saved.
 
 """
+
+SECTION_CTA = (
+    "\n> 💡 **Don't fill these out one by one.** "
+    "[Let Jobbie apply to every {short}internship for you →]({url})\n"
+)
 
 FOOTER = """
 ---
 
-Last refreshed: **{refreshed}** · {count} postings · Powered by [Jobbie](https://jobbie.bot)
+## FAQ
+
+**When do Summer 2027 internships open?**
+Big tech, quant firms and banks start posting Summer 2027 internships in the summer and fall of
+2026, and most roles fill on a rolling basis, so applying early matters. New postings land
+here within hours: [star the repo]({repo}) and check back often.
+
+**How often is this list updated?**
+Every 6 hours, automatically, from Jobbie's live feed. Nothing is hand-edited and filled or
+expired postings drop off on their own.
+
+**Which internships are included?**
+US internships and co-ops for Summer 2027 and Fall 2026 across tech (software engineering,
+data, AI/ML, cybersecurity, hardware, IT, quant), finance and business, marketing and design,
+science and healthcare, and more.
+
+**How can I apply to more internships faster?**
+Use [Jobbie]({cta_faq}). It tailors your resume to each posting and submits applications for
+you on the employer's own site, so you can apply to every relevant internship here in minutes
+instead of weeks.
+
+**I spotted a problem with a row.**
+Open an issue and include the link.
+
+---
+
+<p align="center">
+  <a href="{cta_footer}"><b>Get hired faster: let Jobbie apply for you at getajob.now →</b></a>
+</p>
+
+Last refreshed: **{refreshed}** · {count} postings · Powered by [Jobbie]({cta_powered})
 
 Want this data for your own project? The feed is public: `{url}`
 (JSON, cached for 10 minutes, supports `ETag` / `If-None-Match`, rate-limited to
@@ -176,8 +312,8 @@ def posted_date(value: str) -> str:
         return ""
 
 
-def clean_jobs(payload: dict, tech_only: bool = True) -> list[dict]:
-    """Keep only well-formed rows that link to jobbie.bot (and, by default, are tech roles)."""
+def clean_jobs(payload: dict, tech_only: bool = False) -> list[dict]:
+    """Keep only well-formed rows that link to jobbie.bot, each tagged with its section."""
     jobs = payload.get("jobs")
     if not isinstance(jobs, list):
         raise ValueError("payload has no 'jobs' list")
@@ -198,44 +334,75 @@ def clean_jobs(payload: dict, tech_only: bool = True) -> list[dict]:
         # feed names the job's public id, else the job's Jobbie page.
         job_id = str(job.get("id", "")).strip().lower()
         job["_apply_url"] = APPLY_URL.format(id=job_id) if PUBLIC_ID.match(job_id) else url
-        if tech_only and not is_tech(title):
+        job["_category"] = category(title)
+        if tech_only and job["_category"] != "tech":
             continue
         out.append(job)
     return out
 
 
-def render(payload: dict, jobs: list[dict], feed_url: str) -> str:
-    rows = []
-    for job in jobs:
-        salary = str(job.get("salary", "")).strip()
-        # Only a stated figure is worth a column inch; "see description" is not.
-        if not any(ch.isdigit() for ch in salary):
-            salary = ""
-        role = escape_cell(job["title"])
-        if salary:
-            role += f" · {escape_cell(salary)}"
-        apply_cell = (
-            f'<a href="{job["_apply_url"]}"><picture>'
-            f'<source media="(prefers-color-scheme: dark)" srcset="{ASSET_URL}jobbie-mark-on-dark.png">'
-            f'<img src="{ASSET_URL}jobbie-mark.png" height="22" alt="Jobbie"></picture></a>'
-            f'&nbsp;<a href="{job["_apply_url"]}"><picture>'
-            f'<source media="(prefers-color-scheme: dark)" srcset="{ASSET_URL}apply-on-dark.svg">'
-            f'<img src="{ASSET_URL}apply.svg" height="26" alt="Apply"></picture></a>'
-        )
-        rows.append(
-            "| {company} | {role} | {location} | {posted} | [Job listing]({link}) | {apply} |".format(
-                company=escape_cell(job["company"]),
-                role=role,
-                location=escape_cell(job.get("location", "")) or "—",
-                posted=posted_date(job.get("posted_at", "")) or "—",
-                link=job["_job_url"],
-                apply=apply_cell,
-            )
-        )
-    refreshed = payload.get("generated_at") or dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    return HEADER + TABLE_HEAD + "\n".join(rows) + "\n" + FOOTER.format(
-        refreshed=refreshed, count=len(jobs), url=feed_url
+def render_row(job: dict) -> str:
+    salary = str(job.get("salary", "")).strip()
+    # Only a stated figure is worth a column inch; "see description" is not.
+    if not any(ch.isdigit() for ch in salary):
+        salary = ""
+    role = escape_cell(job["title"])
+    if salary:
+        role += f" · {escape_cell(salary)}"
+    apply_cell = (
+        f'<a href="{job["_apply_url"]}"><picture>'
+        f'<source media="(prefers-color-scheme: dark)" srcset="{ASSET_URL}jobbie-mark-on-dark.png">'
+        f'<img src="{ASSET_URL}jobbie-mark.png" height="22" alt="Jobbie"></picture></a>'
+        f'&nbsp;<a href="{job["_apply_url"]}"><picture>'
+        f'<source media="(prefers-color-scheme: dark)" srcset="{ASSET_URL}apply-on-dark.svg">'
+        f'<img src="{ASSET_URL}apply.svg" height="26" alt="Apply"></picture></a>'
     )
+    return "| {company} | {role} | {location} | {posted} | [Job listing]({link}) | {apply} |".format(
+        company=escape_cell(job["company"]),
+        role=role,
+        location=escape_cell(job.get("location", "")) or "—",
+        posted=posted_date(job.get("posted_at", "")) or "—",
+        link=job["_job_url"],
+        apply=apply_cell,
+    )
+
+
+def render(payload: dict, jobs: list[dict], feed_url: str) -> str:
+    # Feed order (newest first) is kept within each section.
+    groups = {key: [] for key, *_ in SECTIONS}
+    for job in jobs:
+        groups[job["_category"]].append(job)
+
+    toc, body = [], []
+    for key, short, heading, blurb in SECTIONS:
+        rows = groups[key]
+        if not rows:
+            continue
+        toc.append(f"- [{heading}](#{github_anchor(heading)}) ({len(rows)})")
+        body.append(f"## {heading}\n\n{blurb} **{len(rows)} open.**\n")
+        body.append(SECTION_CTA.format(short=f"{short} " if short else "", url=cta_url(f"section_{key}")))
+        body.append("\n" + TABLE_HEAD + "\n".join(render_row(job) for job in rows) + "\n\n")
+
+    refreshed = payload.get("generated_at") or dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    header = HEADER.format(
+        count=len(jobs),
+        toc="\n".join(toc),
+        cta_logo=cta_url("logo"),
+        cta_hero=cta_url("hero_button"),
+        cta_hero_text=cta_url("hero_text"),
+        cta_about=cta_url("about"),
+        cta_about_button=cta_url("about_button"),
+    )
+    footer = FOOTER.format(
+        refreshed=refreshed,
+        count=len(jobs),
+        url=feed_url,
+        repo=REPO_URL,
+        cta_faq=cta_url("faq"),
+        cta_footer=cta_url("footer"),
+        cta_powered=cta_url("powered_by"),
+    )
+    return header + "".join(body) + footer
 
 
 def read_text(path: str) -> str | None:
@@ -259,7 +426,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--readme", default="README.md", help="file to (re)write (default: %(default)s)")
     ap.add_argument("--etag-file", default=".cache/etag", help="where the last ETag is stored (default: %(default)s)")
     ap.add_argument("--allow-empty", action="store_true", help="write the README even when the feed lists zero jobs")
-    ap.add_argument("--all", action="store_true", help="list every internship in the feed, not only tech roles")
+    ap.add_argument("--tech-only", action="store_true", help="list only the tech section, not every internship")
     args = ap.parse_args(argv)
 
     new_etag = None
@@ -288,7 +455,7 @@ def main(argv: list[str]) -> int:
         payload = json.loads(body.decode("utf-8"))
         if not isinstance(payload, dict):
             raise ValueError("payload is not a JSON object")
-        jobs = clean_jobs(payload, tech_only=not args.all)
+        jobs = clean_jobs(payload, tech_only=args.tech_only)
     except (ValueError, UnicodeDecodeError) as err:
         log(f"skip: feed body is malformed: {err}")
         return 0
