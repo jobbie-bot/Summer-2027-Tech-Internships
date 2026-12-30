@@ -1,0 +1,60 @@
+{
+ "generated_at": "2026-12-30T17:00:00Z",
+ "count": 4,
+ "jobs": [
+  {
+   "id": "20000000-0000-4000-8000-000000000001",
+   "title": "Software Engineer, Full Stack - New College Grad 2027",
+   "company": "Example Compute",
+   "location": "Santa Clara, CA",
+   "posted_at": "2026-12-30T15:00:00Z",
+   "source": "Workday",
+   "url": "https://jobbie.bot/discover/example-compute-software-engineer-full-stack-new-college-grad-2027-20000000-0000-4000-8000-000000000001",
+   "apply_url": "https://examplecompute.wd5.myworkdayjobs.com/External/job/JR2027001",
+   "salary": "$135K – $185K/yr"
+  },
+  {
+   "id": "20000000-0000-4000-8000-000000000002",
+   "title": "AI Research Scientist - New College Grad 2027",
+   "company": "Example AI Labs",
+   "location": "San Francisco, CA",
+   "posted_at": "2026-12-29T18:30:00Z",
+   "source": "Greenhouse",
+   "url": "https://jobbie.bot/discover/example-ai-labs-ai-research-scientist-new-college-grad-2027-20000000-0000-4000-8000-000000000002",
+   "apply_url": "https://boards.greenhouse.io/exampleailabs/jobs/7000001",
+   "salary": "$165K – $240K/yr"
+  },
+  {
+   "id": "20000000-0000-4000-8000-000000000003",
+   "title": "2027 Business Banking Rotational Development Program",
+   "company": "Example National Bank",
+   "location": "New York, NY",
+   "posted_at": "2026-12-29T12:00:00Z",
+   "source": "Workday",
+   "url": "https://jobbie.bot/discover/example-national-bank-2027-business-banking-rotational-development-program-20000000-0000-4000-8000-000000000003",
+   "apply_url": "https://examplenational.wd5.myworkdayjobs.com/Careers/job/R2027010",
+   "salary": "$85K – $105K/yr"
+  },
+  {
+   "id": "20000000-0000-4000-8000-000000000004",
+   "title": "Brand Marketing Associate - New Grad 2027",
+   "company": "Example Consumer Co",
+   "location": "Chicago, IL",
+   "posted_at": "2026-12-28T14:20:00Z",
+   "source": "Lever",
+   "url": "https://jobbie.bot/discover/example-consumer-co-brand-marketing-associate-new-grad-2027-20000000-0000-4000-8000-000000000004",
+   "apply_url": "https://jobs.lever.co/exampleconsumer/44444444-4444-4444-8444-444444444444",
+   "salary": "$72K – $84K/yr"
+  },
+  {
+   "id": "20000000-0000-4000-8000-000000000099",
+   "title": "Row with a non-Jobbie link is dropped",
+   "company": "Nope",
+   "location": "",
+   "posted_at": "2026-12-27T09:00:00Z",
+   "source": "Greenhouse",
+   "url": "https://example.com/jobs/99",
+   "apply_url": "https://evil.example/not-jobbie"
+  }
+ ]
+}

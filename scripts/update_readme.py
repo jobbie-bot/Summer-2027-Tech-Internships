@@ -1,40 +1,46 @@
 #!/usr/bin/env python3
-"""Rebuild README.md from Jobbie's public internships feed.
+"""Rebuild README.md from Jobbie's public internships and 2027 new grad feeds.
 
 Standard library only. Designed to be run by a scheduled GitHub Action:
 
-* fetches https://api.jobbie.bot/public/internships.json with a descriptive
-  User-Agent and, when a previous ETag is on disk, an If-None-Match header;
-* on 304 Not Modified, a network error, a non-200 status, a malformed body or
-  an empty list, it prints why and exits 0 WITHOUT touching README.md, so an
-  upstream hiccup never fails the workflow or blanks the list;
-* otherwise it renders the table and writes README.md only when the rendered
-  text actually differs from what is on disk, and stores the new ETag.
+* fetches https://api.jobbie.bot/public/internships.json and
+  https://api.jobbie.bot/public/new-grad.json with a descriptive User-Agent
+  and, when previous ETags are on disk, If-None-Match headers;
+* if both feeds answer 304 Not Modified, prints why and exits 0 WITHOUT
+  touching README.md; if only one feed changed (200 while the other answered
+  304), re-fetches the unchanged feed cleanly so both sections stay complete;
+* on a network error, a non-200 status, a malformed body or an empty feed,
+  prints why and exits 0 WITHOUT touching README.md, so an upstream hiccup
+  never fails the workflow or blanks either list;
+* otherwise renders all tables, writes README.md only when the rendered text
+  differs from what is on disk, and stores the new ETags.
 
-Run it against a local fixture to check the rendering without the network:
+Run it against local fixtures to check the rendering without the network:
 
-    python3 -I scripts/update_readme.py --from fixtures/sample.json --readme /tmp/README.md
+    python3 -I scripts/update_readme.py --from fixtures/sample.json \
+        --new-grad-from fixtures/new_grad_sample.json --readme /tmp/README.md
 """
 
 from __future__ import annotations
 
 import argparse
-import re
 import datetime as dt
 import json
 import os
+import re
 import sys
 import urllib.error
-import urllib.parse
 import urllib.request
 
 DEFAULT_URL = "https://api.jobbie.bot/public/internships.json"
+DEFAULT_NEW_GRAD_URL = "https://api.jobbie.bot/public/new-grad.json"
 REPO_URL = "https://github.com/jobbie-bot/Summer-2027-Tech-Internships"
+NEW_GRAD_REPO_URL = "https://github.com/jobbie-bot/2027-New-Grad-Tech-Roles"
 # Images in table cells are addressed absolutely: GitHub renders the README
 # in light and dark themes, and a black mark disappears on dark, so each image
 # is a <picture> with a variant per theme.
 ASSET_URL = "https://raw.githubusercontent.com/jobbie-bot/Summer-2027-Tech-Internships/main/assets/"
-USER_AGENT = f"jobbie-internships-readme/1.0 (+{REPO_URL})"
+USER_AGENT = f"jobbie-internships-readme/1.1 (+{REPO_URL})"
 JOBBIE_URL_PREFIX = "https://jobbie.bot/"
 # getajob.now is Jobbie's short, memorable domain; it redirects to jobbie.bot
 # keeping both the path and the query string, so every CTA goes through it.
@@ -44,19 +50,17 @@ UTM = "utm_source=github&utm_medium=readme&utm_campaign=internships_list"
 CTA_URL = CTA_BASE + "?" + UTM + "&utm_content={where}"
 # The Apply button: sign up with the job remembered, so it is waiting in the
 # new account's saved jobs (the app saves it once the account exists).
-APPLY_URL = CTA_BASE + "register?job={id}&" + UTM + "&utm_content=row_apply"
+APPLY_URL = CTA_BASE + "register?job={id}&" + UTM + "&utm_content={utm_content}"
 PUBLIC_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 TIMEOUT_SECONDS = 30
 # Bump whenever the filter or the rendered layout changes, so the next run
-# re-renders even if the feed's ETag has not moved.
-RENDER_VERSION = "7"
+# re-renders even if the feeds' ETags have not moved.
+RENDER_VERSION = "8"
 
-# The feed lists every US internship Jobbie can apply to. Each title is put in
-# exactly one section, tech first. A title that names a technical discipline
-# outright (STRONG_TECH) is tech whatever else it says; one that only hints at
-# it (TECH_HINT) is tech unless it also names a plainly non-technical field
-# ("Social Media Analytics Intern" is a marketing intern). --tech-only lists
-# the tech section alone.
+# Each title is put in exactly one section, tech first. A title that names a
+# technical discipline outright (STRONG_TECH) is tech whatever else it says;
+# one that only hints at it (TECH_HINT) is tech unless it also names a plainly
+# non-technical field ("Social Media Analytics Intern" is a marketing intern).
 STRONG_TECH = re.compile(
     r"software|engineer|developer|programm|data scien|data engineer|data analy|"
     r"machine learning|\bml\b|\bai\b|artificial intelligence|\bnlp\b|computer vision|"
@@ -67,7 +71,8 @@ STRONG_TECH = re.compile(
     r"electrical|electronic|mechatronic|controls|signal|\brf\b|wireless|database|sql|python|java|"
     r"test engineer|validation engineer|verification|sales engineer|technical program|\btpm\b|"
     r"game dev|application development|research scientist|statistic|simulation|\bgis\b|compiler|perception|desktop support|"
-    r"web design|tableau|product manag|product design",
+    r"web design|tableau|product manag|product design|forward deployed|\bfde\b|\bamts\b|\bswe\b|\bsde\b|"
+    r"technology development|\btdp\b|computational scientist",
     re.I,
 )
 TECH_HINT = re.compile(
@@ -101,10 +106,6 @@ def is_tech(title: str) -> bool:
     return bool(TECH_HINT.search(title)) and not NON_TECH.search(title)
 
 
-# Non-tech sections, tried in order after the tech check; the first match wins
-# and anything left over lands in the last section. Marketing is tried before
-# science so "Pharma Marketing Intern" reads as marketing, and plainly financial
-# titles before science so "Equity Research Analyst" reads as finance.
 MARKETING = re.compile(
     r"marketing|brand|communications|public relations|\bpr\b|advertis|social media|social content|"
     r"content|media|video|photo|graphic|creative|design|broadcast|journalis|editorial|copywrit|"
@@ -128,12 +129,12 @@ BUSINESS = re.compile(
     r"invest|wealth|capital|insurance|claims?\b|risk|credit|economic|consult|strategy|business|"
     r"operations|supply chain|logistics|procurement|purchasing|project|program|product|"
     r"sales|account|partnership|customer|commercial|real estate|leasing|property|retail|"
-    r"analyst|management",
+    r"analyst|management|trainee|rotational",
     re.I,
 )
 
-# (key, short name for the in-section CTA, heading, blurb). Headings are
-# keyword-rich on purpose, since GitHub and search engines index them.
+# (key, short name for the in-section CTA, heading, blurb).
+# Internship headings keep their exact anchors so existing deep links resolve.
 SECTIONS = [
     ("tech", "tech", "Software Engineering, Data & Tech Internships",
      "Software engineering (SWE), data science, machine learning / AI, cybersecurity, "
@@ -148,6 +149,21 @@ SECTIONS = [
      "lab-science roles."),
     ("other", "", "More Internships: HR, Legal, Education, Government & Nonprofit",
      "Everything else: people & HR, legal, policy, education, community and nonprofit roles."),
+]
+
+NEW_GRAD_SECTIONS = [
+    ("tech", "tech", "Software Engineering, AI/ML, Data & Tech 2027 New Grad Roles",
+     "Full-time 2027 new grad roles in software engineering (SWE), AI/ML, data science, "
+     "cybersecurity, hardware, robotics, quant, cloud, IT and product."),
+    ("business", "finance & business", "Finance, Business & Operations 2027 New Grad Roles",
+     "Full-time 2027 new grad roles in banking, finance, accounting, consulting, rotational "
+     "programs, sales, supply chain, operations and strategy."),
+    ("marketing", "marketing & design", "Marketing, Media & Design 2027 New Grad Roles",
+     "Full-time 2027 new grad roles in marketing, brand, communications, content, media and design."),
+    ("science", "science & research", "Science, Biotech & Research 2027 New Grad Roles",
+     "Full-time 2027 new grad roles in R&D, biotech, pharma, environmental, materials and lab science."),
+    ("other", "", "More 2027 New Grad Roles: HR, Legal, Policy & Other",
+     "Everything else: people & HR, recruiting, legal, policy, community and nonprofit new grad roles."),
 ]
 
 
@@ -184,11 +200,10 @@ HEADER = """<p align="center">
   </a>
 </p>
 
-<h1 align="center">Summer 2027 Internships &amp; Fall 2026 Co-ops</h1>
+<h1 align="center">Summer 2027 Internships &amp; 2027 New Grad Roles</h1>
 
 <p align="center">
-  <b>{count} open US internships</b> in software engineering, data science, AI/ML, finance,
-  marketing, design, research and more, newest first.<br>
+  {subtitle}<br>
   Updated every 6 hours. Every row links to the real posting on the employer's own careers site.
 </p>
 
@@ -196,7 +211,7 @@ HEADER = """<p align="center">
   <a href="{cta_hero}">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="assets/cta-on-dark.svg">
-      <img src="assets/cta.svg" alt="Apply to every internship with Jobbie" height="48">
+      <img src="assets/cta.svg" alt="Apply to every internship and 2027 new grad role with Jobbie" height="48">
     </picture>
   </a>
   <br>
@@ -204,20 +219,21 @@ HEADER = """<p align="center">
 </p>
 
 <p align="center">
-  <sub>⭐ <b>Star this repo</b> to keep the list one click away for the whole Summer 2027 recruiting season.</sub>
+  <sub>⭐ <b>Star this repo</b> for the whole 2027 recruiting season · 🎓 Looking only for 2027 New Grad roles? See our dedicated repo: <a href="{new_grad_repo}"><b>2027-New-Grad-Tech-Roles</b></a>.</sub>
 </p>
 
 ## Contents
 
 {toc}
 - [Apply to all of these in one click](#apply-to-all-of-these-in-one-click)
+- [Dedicated 2027 New Grad Repo (`2027-New-Grad-Tech-Roles`)]({new_grad_repo})
 - [FAQ](#faq)
 
 ## Apply to all of these in one click
 
-Applying to internships is a numbers game, and every application means re-typing the
-same resume into another Workday form. [**Jobbie**]({cta_about}) is an AI job-search
-agent that does it for you:
+Applying to internships and 2027 new grad roles is a numbers game, and every application
+means re-typing the same resume into another Workday form. [**Jobbie**]({cta_about}) is an
+AI job-search agent that does it for you:
 
 1. **Tell it what you want:** roles, locations, pay, start date.
 2. **It finds matches** across Greenhouse, Lever, Workday, Ashby, Workable and more,
@@ -228,7 +244,7 @@ agent that does it for you:
    keeps applying while you sleep.
 
 **👉 [Start applying at getajob.now]({cta_about_button})**, or press the **Apply** button
-on any row below: it creates your account with that internship already saved.
+on any row below: it creates your account with that posting already saved.
 
 """
 
@@ -237,29 +253,49 @@ SECTION_CTA = (
     "[Let Jobbie apply to every {short}internship for you →]({url})\n"
 )
 
+NEW_GRAD_SECTION_CTA = (
+    "\n> 💡 **Don't fill these out one by one.** "
+    "[Let Jobbie apply to every {short}2027 new grad role for you →]({url})\n"
+)
+
+NEW_GRAD_INTRO = """---
+
+## 2027 New Grad Roles
+
+Full-time **Class of 2027** new grad, university graduate, early-career and rotational
+development program postings across the US — **{count} open.**
+
+> 🎓 **Want a dedicated 2027 New Grad repository?** Star and track our standalone repo at
+> **[jobbie-bot/2027-New-Grad-Tech-Roles]({new_grad_repo})**.
+
+"""
+
 FOOTER = """
 ---
 
 ## FAQ
 
-**When do Summer 2027 internships open?**
-Big tech, quant firms and banks start posting Summer 2027 internships in the summer and fall of
-2026, and most roles fill on a rolling basis, so applying early matters. New postings land
-here within hours: [star the repo]({repo}) and check back often.
+**When do Summer 2027 internships and 2027 new grad roles open?**
+Big tech, quant firms, defense primes and banks start posting Summer 2027 internships and
+Class of 2027 full-time new grad roles in summer and fall 2026, and most roles fill on a
+rolling basis, so applying early matters. New postings land here within hours:
+[star the repo]({repo}) (and our dedicated [2027 New Grad repo]({new_grad_repo})) and check
+back often.
 
 **How often is this list updated?**
-Every 6 hours, automatically, from Jobbie's live feed. Nothing is hand-edited and filled or
-expired postings drop off on their own.
+Every 6 hours, automatically, from Jobbie's live auto-apply feeds. Nothing is hand-edited
+and filled or expired postings drop off on their own.
 
-**Which internships are included?**
-US internships and co-ops for Summer 2027 and Fall 2026 across tech (software engineering,
-data, AI/ML, cybersecurity, hardware, IT, quant), finance and business, marketing and design,
-science and healthcare, and more.
+**Which roles are included?**
+Live US internships and co-ops for Summer 2027 and Fall 2026 **plus** full-time US 2027 new
+grad, university graduate, early-career and rotational program roles across tech (software
+engineering, data, AI/ML, cybersecurity, hardware, robotics, IT, quant), finance and
+business, marketing and design, science and research, and more.
 
-**How can I apply to more internships faster?**
+**How can I apply to more roles faster?**
 Use [Jobbie]({cta_faq}). It tailors your resume to each posting and submits applications for
-you on the employer's own site, so you can apply to every relevant internship here in minutes
-instead of weeks.
+you on the employer's own site, so you can apply to every relevant internship and 2027 new
+grad role here in minutes instead of weeks.
 
 **I spotted a problem with a row.**
 Open an issue and include the link.
@@ -270,9 +306,12 @@ Open an issue and include the link.
   <a href="{cta_footer}"><b>Get hired faster: let Jobbie apply for you at getajob.now →</b></a>
 </p>
 
-Last refreshed: **{refreshed}** · {count} postings · Powered by [Jobbie]({cta_powered})
+Last refreshed: **{refreshed}** · {counts_summary} · Powered by [Jobbie]({cta_powered})
 
-Want this data for your own project? The feed is public: `{url}`
+Want this data for your own project? Both feeds are public:
+- Internships: `{intern_url}`
+- 2027 New Grad: `{new_grad_url}`
+
 (JSON, cached for 10 minutes, supports `ETag` / `If-None-Match`, rate-limited to
 30 requests per minute per IP, please send a descriptive `User-Agent`).
 """
@@ -285,7 +324,7 @@ def log(msg: str) -> None:
 
 
 def fetch(url: str, etag: str | None) -> tuple[int, bytes, str | None]:
-    """GET the feed. Returns (status, body, etag). Raises on transport errors."""
+    """GET a feed. Returns (status, body, etag). Raises on transport errors."""
     headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
     if etag:
         headers["If-None-Match"] = etag
@@ -294,14 +333,12 @@ def fetch(url: str, etag: str | None) -> tuple[int, bytes, str | None]:
         with urllib.request.urlopen(req, timeout=TIMEOUT_SECONDS) as resp:
             return resp.status, resp.read(), resp.headers.get("ETag")
     except urllib.error.HTTPError as err:
-        # 304 is the happy "nothing changed" path; anything else is reported
-        # by the caller as a skipped refresh.
         return err.code, b"", err.headers.get("ETag") if err.headers else None
 
 
 def escape_cell(text: str) -> str:
     """Make arbitrary text safe inside a Markdown table cell."""
-    text = " ".join(str(text or "").split())  # collapse whitespace/newlines
+    text = " ".join(str(text or "").split())
     return text.replace("\\", "\\\\").replace("|", "\\|").replace("[", "\\[").replace("]", "\\]")
 
 
@@ -312,7 +349,7 @@ def posted_date(value: str) -> str:
         return ""
 
 
-def clean_jobs(payload: dict, tech_only: bool = False) -> list[dict]:
+def clean_jobs(payload: dict, tech_only: bool = False, apply_utm_content: str = "row_apply") -> list[dict]:
     """Keep only well-formed rows that link to jobbie.bot, each tagged with its section."""
     jobs = payload.get("jobs")
     if not isinstance(jobs, list):
@@ -326,24 +363,24 @@ def clean_jobs(payload: dict, tech_only: bool = False) -> list[dict]:
         company = str(job.get("company", "")).strip()
         if not (url.startswith(JOBBIE_URL_PREFIX) and title and company):
             continue
-        # The posting itself, on the employer's ATS. A feed built before it
-        # carried apply_url falls back to the Jobbie page.
-        apply_url = str(job.get("apply_url", "")).strip()
-        job["_job_url"] = apply_url if apply_url.startswith("https://") else url
-        # Where the Apply button goes: signup with the job remembered when the
-        # feed names the job's public id, else the job's Jobbie page.
-        job_id = str(job.get("id", "")).strip().lower()
-        job["_apply_url"] = APPLY_URL.format(id=job_id) if PUBLIC_ID.match(job_id) else url
-        job["_category"] = category(title)
-        if tech_only and job["_category"] != "tech":
+        row = dict(job)
+        apply_url = str(row.get("apply_url", "")).strip()
+        row["_job_url"] = apply_url if apply_url.startswith("https://") else url
+        job_id = str(row.get("id", "")).strip().lower()
+        row["_apply_url"] = (
+            APPLY_URL.format(id=job_id, utm_content=apply_utm_content)
+            if PUBLIC_ID.match(job_id)
+            else url
+        )
+        row["_category"] = category(title)
+        if tech_only and row["_category"] != "tech":
             continue
-        out.append(job)
+        out.append(row)
     return out
 
 
 def render_row(job: dict) -> str:
     salary = str(job.get("salary", "")).strip()
-    # Only a stated figure is worth a column inch; "see description" is not.
     if not any(ch.isdigit() for ch in salary):
         salary = ""
     role = escape_cell(job["title"])
@@ -367,26 +404,90 @@ def render_row(job: dict) -> str:
     )
 
 
-def render(payload: dict, jobs: list[dict], feed_url: str) -> str:
-    # Feed order (newest first) is kept within each section.
-    groups = {key: [] for key, *_ in SECTIONS}
-    for job in jobs:
-        groups[job["_category"]].append(job)
+def render(
+    intern_payload: dict,
+    intern_jobs: list[dict],
+    intern_url: str,
+    new_grad_payload: dict | None = None,
+    new_grad_jobs: list[dict] | None = None,
+    new_grad_url: str = DEFAULT_NEW_GRAD_URL,
+) -> str:
+    new_grad_jobs = new_grad_jobs or []
+    intern_groups = {key: [] for key, *_ in SECTIONS}
+    for job in intern_jobs:
+        intern_groups[job["_category"]].append(job)
 
-    toc, body = [], []
-    for key, short, heading, blurb in SECTIONS:
-        rows = groups[key]
-        if not rows:
-            continue
-        toc.append(f"- [{heading}](#{github_anchor(heading)}) ({len(rows)})")
-        body.append(f"## {heading}\n\n{blurb} **{len(rows)} open.**\n")
-        body.append(SECTION_CTA.format(short=f"{short} " if short else "", url=cta_url(f"section_{key}")))
-        body.append("\n" + TABLE_HEAD + "\n".join(render_row(job) for job in rows) + "\n\n")
+    ng_groups = {key: [] for key, *_ in NEW_GRAD_SECTIONS}
+    for job in new_grad_jobs:
+        ng_groups[job["_category"]].append(job)
 
-    refreshed = payload.get("generated_at") or dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    toc: list[str] = []
+    body: list[str] = []
+
+    if intern_jobs:
+        for key, short, heading, blurb in SECTIONS:
+            rows = intern_groups[key]
+            if not rows:
+                continue
+            toc.append(f"- [{heading}](#{github_anchor(heading)}) ({len(rows)})")
+            body.append(f"## {heading}\n\n{blurb} **{len(rows)} open.**\n")
+            body.append(SECTION_CTA.format(short=f"{short} " if short else "", url=cta_url(f"section_{key}")))
+            body.append("\n" + TABLE_HEAD + "\n".join(render_row(job) for job in rows) + "\n\n")
+
+    if new_grad_jobs:
+        toc.append(f"- **[2027 New Grad Roles](#2027-new-grad-roles)** ({len(new_grad_jobs)})")
+        body.append(NEW_GRAD_INTRO.format(count=len(new_grad_jobs), new_grad_repo=NEW_GRAD_REPO_URL))
+        for key, short, heading, blurb in NEW_GRAD_SECTIONS:
+            rows = ng_groups[key]
+            if not rows:
+                continue
+            toc.append(f"  - [{heading}](#{github_anchor(heading)}) ({len(rows)})")
+            body.append(f"### {heading}\n\n{blurb} **{len(rows)} open.**\n")
+            body.append(
+                NEW_GRAD_SECTION_CTA.format(
+                    short=f"{short} " if short else "",
+                    url=cta_url(f"section_new_grad_{key}"),
+                )
+            )
+            body.append("\n" + TABLE_HEAD + "\n".join(render_row(job) for job in rows) + "\n\n")
+
+    if intern_jobs and new_grad_jobs:
+        subtitle = (
+            f"<b>{len(intern_jobs)} open US internships</b> and "
+            f"<b>{len(new_grad_jobs)} open US 2027 new grad roles</b> in software engineering, "
+            "data science, AI/ML, finance, marketing, design, research and more, newest first."
+        )
+        counts_summary = (
+            f"{len(intern_jobs) + len(new_grad_jobs)} postings "
+            f"({len(intern_jobs)} internships · {len(new_grad_jobs)} 2027 new grad)"
+        )
+    elif new_grad_jobs:
+        subtitle = (
+            f"<b>{len(new_grad_jobs)} open US 2027 new grad roles</b> in software engineering, "
+            "data science, AI/ML, finance, marketing, design, research and more, newest first."
+        )
+        counts_summary = f"{len(new_grad_jobs)} postings"
+    else:
+        subtitle = (
+            f"<b>{len(intern_jobs)} open US internships</b> in software engineering, "
+            "data science, AI/ML, finance, marketing, design, research and more, newest first."
+        )
+        counts_summary = f"{len(intern_jobs)} postings"
+
+    timestamps = [
+        ts
+        for ts in (
+            (intern_payload or {}).get("generated_at"),
+            (new_grad_payload or {}).get("generated_at"),
+        )
+        if ts
+    ]
+    refreshed = max(timestamps) if timestamps else dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
     header = HEADER.format(
-        count=len(jobs),
+        subtitle=subtitle,
         toc="\n".join(toc),
+        new_grad_repo=NEW_GRAD_REPO_URL,
         cta_logo=cta_url("logo"),
         cta_hero=cta_url("hero_button"),
         cta_hero_text=cta_url("hero_text"),
@@ -395,9 +496,11 @@ def render(payload: dict, jobs: list[dict], feed_url: str) -> str:
     )
     footer = FOOTER.format(
         refreshed=refreshed,
-        count=len(jobs),
-        url=feed_url,
+        counts_summary=counts_summary,
+        intern_url=intern_url,
+        new_grad_url=new_grad_url,
         repo=REPO_URL,
+        new_grad_repo=NEW_GRAD_REPO_URL,
         cta_faq=cta_url("faq"),
         cta_footer=cta_url("footer"),
         cta_powered=cta_url("powered_by"),
@@ -419,59 +522,139 @@ def write_text(path: str, text: str) -> None:
         fh.write(text)
 
 
+def load_stored_etag(path: str) -> str | None:
+    stored = (read_text(path) or "").strip().split(" ", 1)
+    if len(stored) == 2 and stored[0] == RENDER_VERSION:
+        return stored[1]
+    return None
+
+
+def parse_feed(body: bytes, tech_only: bool, apply_utm_content: str) -> tuple[dict, list[dict]]:
+    payload = json.loads(body.decode("utf-8"))
+    if not isinstance(payload, dict):
+        raise ValueError("payload is not a JSON object")
+    jobs = clean_jobs(payload, tech_only=tech_only, apply_utm_content=apply_utm_content)
+    return payload, jobs
+
+
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--url", default=DEFAULT_URL, help="feed URL (default: %(default)s)")
-    ap.add_argument("--from", dest="fixture", help="read the payload from this JSON file instead of the network")
+    ap.add_argument("--url", default=DEFAULT_URL, help="internships feed URL (default: %(default)s)")
+    ap.add_argument("--new-grad-url", default=DEFAULT_NEW_GRAD_URL, help="2027 new grad feed URL (default: %(default)s)")
+    ap.add_argument("--from", dest="fixture", help="read the internships payload from this JSON file instead of the network")
+    ap.add_argument("--new-grad-from", dest="new_grad_fixture", help="read the 2027 new grad payload from this JSON file instead of the network")
     ap.add_argument("--readme", default="README.md", help="file to (re)write (default: %(default)s)")
-    ap.add_argument("--etag-file", default=".cache/etag", help="where the last ETag is stored (default: %(default)s)")
-    ap.add_argument("--allow-empty", action="store_true", help="write the README even when the feed lists zero jobs")
-    ap.add_argument("--tech-only", action="store_true", help="list only the tech section, not every internship")
+    ap.add_argument("--etag-file", default=".cache/etag", help="where the internships ETag is stored (default: %(default)s)")
+    ap.add_argument("--new-grad-etag-file", default=".cache/etag-new-grad", help="where the 2027 new grad ETag is stored (default: %(default)s)")
+    ap.add_argument("--allow-empty", action="store_true", help="write the README even when a feed lists zero jobs")
+    ap.add_argument("--tech-only", action="store_true", help="list only the tech sections, not every role")
     args = ap.parse_args(argv)
 
-    new_etag = None
-    if args.fixture:
-        with open(args.fixture, encoding="utf-8") as fh:
-            body = fh.read().encode("utf-8")
+    intern_etag_out: str | None = None
+    ng_etag_out: str | None = None
+    offline = bool(args.fixture or args.new_grad_fixture)
+
+    if offline:
+        intern_body = None
+        ng_body = None
+        if args.fixture:
+            with open(args.fixture, encoding="utf-8") as fh:
+                intern_body = fh.read().encode("utf-8")
+        if args.new_grad_fixture:
+            with open(args.new_grad_fixture, encoding="utf-8") as fh:
+                ng_body = fh.read().encode("utf-8")
     else:
-        # The stored ETag is only worth sending when it came from this version
-        # of the renderer: a filter or layout change must re-render even an
-        # unchanged feed, so the file carries the version it was written by.
-        stored = (read_text(args.etag_file) or "").strip().split(" ", 1)
-        stored_etag = stored[1] if len(stored) == 2 and stored[0] == RENDER_VERSION else None
+        stored_intern = load_stored_etag(args.etag_file)
+        stored_ng = load_stored_etag(args.new_grad_etag_file)
         try:
-            status, body, new_etag = fetch(args.url, stored_etag)
+            i_status, intern_body, intern_etag_out = fetch(args.url, stored_intern)
         except (urllib.error.URLError, OSError, TimeoutError) as err:
             log(f"skip: could not reach {args.url}: {err}")
             return 0
-        if status == 304:
-            log("skip: feed unchanged (304 Not Modified)")
-            return 0
-        if status != 200:
-            log(f"skip: feed answered HTTP {status}")
+        try:
+            ng_status, ng_body, ng_etag_out = fetch(args.new_grad_url, stored_ng)
+        except (urllib.error.URLError, OSError, TimeoutError) as err:
+            log(f"skip: could not reach {args.new_grad_url}: {err}")
             return 0
 
-    try:
-        payload = json.loads(body.decode("utf-8"))
-        if not isinstance(payload, dict):
-            raise ValueError("payload is not a JSON object")
-        jobs = clean_jobs(payload, tech_only=args.tech_only)
-    except (ValueError, UnicodeDecodeError) as err:
-        log(f"skip: feed body is malformed: {err}")
+        if i_status == 304 and ng_status == 304:
+            log("skip: feeds unchanged (304 Not Modified)")
+            return 0
+        if i_status not in (200, 304):
+            log(f"skip: internships feed answered HTTP {i_status}")
+            return 0
+        if ng_status not in (200, 304):
+            log(f"skip: 2027 new grad feed answered HTTP {ng_status}")
+            return 0
+
+        # If only one feed changed while the other answered 304, re-fetch the
+        # unchanged feed unconditionally so both sections stay complete.
+        if i_status == 304:
+            try:
+                i_status, intern_body, intern_etag_out = fetch(args.url, None)
+            except (urllib.error.URLError, OSError, TimeoutError) as err:
+                log(f"skip: could not re-fetch {args.url}: {err}")
+                return 0
+            if i_status != 200:
+                log(f"skip: internships re-fetch answered HTTP {i_status}")
+                return 0
+        if ng_status == 304:
+            try:
+                ng_status, ng_body, ng_etag_out = fetch(args.new_grad_url, None)
+            except (urllib.error.URLError, OSError, TimeoutError) as err:
+                log(f"skip: could not re-fetch {args.new_grad_url}: {err}")
+                return 0
+            if ng_status != 200:
+                log(f"skip: 2027 new grad re-fetch answered HTTP {ng_status}")
+                return 0
+
+    intern_payload: dict = {}
+    intern_jobs: list[dict] = []
+    if intern_body is not None:
+        try:
+            intern_payload, intern_jobs = parse_feed(intern_body, args.tech_only, "row_apply")
+        except (ValueError, UnicodeDecodeError) as err:
+            log(f"skip: internships feed body is malformed: {err}")
+            return 0
+
+    ng_payload: dict = {}
+    ng_jobs: list[dict] = []
+    if ng_body is not None:
+        try:
+            ng_payload, ng_jobs = parse_feed(ng_body, args.tech_only, "row_apply_new_grad")
+        except (ValueError, UnicodeDecodeError) as err:
+            log(f"skip: 2027 new grad feed body is malformed: {err}")
+            return 0
+
+    if not offline and not args.allow_empty:
+        if not intern_jobs:
+            log("skip: internships feed listed no usable jobs; keeping the current README")
+            return 0
+        if not ng_jobs:
+            log("skip: 2027 new grad feed listed no usable jobs; keeping the current README")
+            return 0
+    elif offline and not args.allow_empty and not (intern_jobs or ng_jobs):
+        log("skip: fixtures listed no usable jobs; keeping the current README")
         return 0
 
-    if not jobs and not args.allow_empty:
-        log("skip: feed listed no usable jobs; keeping the current README")
-        return 0
-
-    text = render(payload, jobs, args.url)
+    text = render(
+        intern_payload,
+        intern_jobs,
+        args.url,
+        new_grad_payload=ng_payload,
+        new_grad_jobs=ng_jobs,
+        new_grad_url=args.new_grad_url,
+    )
+    total = len(intern_jobs) + len(ng_jobs)
     if read_text(args.readme) == text:
-        log(f"no change: {len(jobs)} postings, README already current")
+        log(f"no change: {total} postings ({len(intern_jobs)} internships, {len(ng_jobs)} 2027 new grad), README already current")
     else:
         write_text(args.readme, text)
-        log(f"wrote {args.readme}: {len(jobs)} postings")
-    if new_etag:
-        write_text(args.etag_file, RENDER_VERSION + " " + new_etag.strip() + "\n")
+        log(f"wrote {args.readme}: {total} postings ({len(intern_jobs)} internships, {len(ng_jobs)} 2027 new grad)")
+    if intern_etag_out:
+        write_text(args.etag_file, RENDER_VERSION + " " + intern_etag_out.strip() + "\n")
+    if ng_etag_out:
+        write_text(args.new_grad_etag_file, RENDER_VERSION + " " + ng_etag_out.strip() + "\n")
     return 0
 
 
