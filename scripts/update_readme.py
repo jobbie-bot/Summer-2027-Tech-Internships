@@ -55,7 +55,11 @@ PUBLIC_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-
 TIMEOUT_SECONDS = 30
 # Bump whenever the filter or the rendered layout changes, so the next run
 # re-renders even if the feeds' ETags have not moved.
-RENDER_VERSION = "8"
+RENDER_VERSION = "9"
+# GitHub refuses to render or truncates Markdown files past 512 KiB (524,288 bytes).
+# Keep README.md comfortably below that ceiling while writing complete overflow
+# listings when combined feeds exceed the single-file budget.
+MAX_README_BYTES = 450_000
 
 # Each title is put in exactly one section, tech first. A title that names a
 # technical discipline outright (STRONG_TECH) is tech whatever else it says;
@@ -386,15 +390,8 @@ def render_row(job: dict) -> str:
     role = escape_cell(job["title"])
     if salary:
         role += f" · {escape_cell(salary)}"
-    apply_cell = (
-        f'<a href="{job["_apply_url"]}"><picture>'
-        f'<source media="(prefers-color-scheme: dark)" srcset="{ASSET_URL}jobbie-mark-on-dark.png">'
-        f'<img src="{ASSET_URL}jobbie-mark.png" height="22" alt="Jobbie"></picture></a>'
-        f'&nbsp;<a href="{job["_apply_url"]}"><picture>'
-        f'<source media="(prefers-color-scheme: dark)" srcset="{ASSET_URL}apply-on-dark.svg">'
-        f'<img src="{ASSET_URL}apply.svg" height="26" alt="Apply"></picture></a>'
-    )
-    return "| {company} | {role} | {location} | {posted} | [Job listing]({link}) | {apply} |".format(
+    apply_cell = f'<a href="{job["_apply_url"]}"><img src="assets/apply-badge.svg" height="24" alt="Apply"></a>'
+    return "| {company} | {role} | {location} | {posted} | [Listing]({link}) | {apply} |".format(
         company=escape_cell(job["company"]),
         role=role,
         location=escape_cell(job.get("location", "")) or "—",
@@ -404,15 +401,16 @@ def render_row(job: dict) -> str:
     )
 
 
-def render(
+def _render_once(
     intern_payload: dict,
     intern_jobs: list[dict],
+    intern_total: int,
     intern_url: str,
-    new_grad_payload: dict | None = None,
-    new_grad_jobs: list[dict] | None = None,
-    new_grad_url: str = DEFAULT_NEW_GRAD_URL,
+    new_grad_payload: dict | None,
+    new_grad_jobs: list[dict],
+    new_grad_total: int,
+    new_grad_url: str,
 ) -> str:
-    new_grad_jobs = new_grad_jobs or []
     intern_groups = {key: [] for key, *_ in SECTIONS}
     for job in intern_jobs:
         intern_groups[job["_category"]].append(job)
@@ -433,10 +431,21 @@ def render(
             body.append(f"## {heading}\n\n{blurb} **{len(rows)} open.**\n")
             body.append(SECTION_CTA.format(short=f"{short} " if short else "", url=cta_url(f"section_{key}")))
             body.append("\n" + TABLE_HEAD + "\n".join(render_row(job) for job in rows) + "\n\n")
+        if len(intern_jobs) < intern_total:
+            body.append(
+                f"> 📌 Showing the **{len(intern_jobs)} newest** of **{intern_total}** open US internships "
+                f"to keep this README fast and untruncated on GitHub — see "
+                f"**[all {intern_total} internships in INTERNSHIPS_ALL.md →](INTERNSHIPS_ALL.md)**.\n\n"
+            )
 
     if new_grad_jobs:
-        toc.append(f"- **[2027 New Grad Roles](#2027-new-grad-roles)** ({len(new_grad_jobs)})")
-        body.append(NEW_GRAD_INTRO.format(count=len(new_grad_jobs), new_grad_repo=NEW_GRAD_REPO_URL))
+        ng_toc_label = (
+            f"{len(new_grad_jobs)} newest of {new_grad_total}"
+            if len(new_grad_jobs) < new_grad_total
+            else str(len(new_grad_jobs))
+        )
+        toc.append(f"- **[2027 New Grad Roles](#2027-new-grad-roles)** ({ng_toc_label})")
+        body.append(NEW_GRAD_INTRO.format(count=new_grad_total, new_grad_repo=NEW_GRAD_REPO_URL))
         for key, short, heading, blurb in NEW_GRAD_SECTIONS:
             rows = ng_groups[key]
             if not rows:
@@ -450,29 +459,35 @@ def render(
                 )
             )
             body.append("\n" + TABLE_HEAD + "\n".join(render_row(job) for job in rows) + "\n\n")
+        if len(new_grad_jobs) < new_grad_total:
+            body.append(
+                f"> 🎓 Showing the **{len(new_grad_jobs)} newest** of **{new_grad_total}** open US 2027 new grad roles "
+                f"inline — see **all {new_grad_total} roles** in our dedicated repo "
+                f"**[jobbie-bot/2027-New-Grad-Tech-Roles →]({NEW_GRAD_REPO_URL})**.\n\n"
+            )
 
-    if intern_jobs and new_grad_jobs:
+    if intern_total and new_grad_total:
         subtitle = (
-            f"<b>{len(intern_jobs)} open US internships</b> and "
-            f"<b>{len(new_grad_jobs)} open US 2027 new grad roles</b> in software engineering, "
+            f"<b>{intern_total} open US internships</b> and "
+            f"<b>{new_grad_total} open US 2027 new grad roles</b> in software engineering, "
             "data science, AI/ML, finance, marketing, design, research and more, newest first."
         )
         counts_summary = (
-            f"{len(intern_jobs) + len(new_grad_jobs)} postings "
-            f"({len(intern_jobs)} internships · {len(new_grad_jobs)} 2027 new grad)"
+            f"{intern_total + new_grad_total} postings "
+            f"({intern_total} internships · {new_grad_total} 2027 new grad)"
         )
-    elif new_grad_jobs:
+    elif new_grad_total:
         subtitle = (
-            f"<b>{len(new_grad_jobs)} open US 2027 new grad roles</b> in software engineering, "
+            f"<b>{new_grad_total} open US 2027 new grad roles</b> in software engineering, "
             "data science, AI/ML, finance, marketing, design, research and more, newest first."
         )
-        counts_summary = f"{len(new_grad_jobs)} postings"
+        counts_summary = f"{new_grad_total} postings"
     else:
         subtitle = (
-            f"<b>{len(intern_jobs)} open US internships</b> in software engineering, "
+            f"<b>{intern_total} open US internships</b> in software engineering, "
             "data science, AI/ML, finance, marketing, design, research and more, newest first."
         )
-        counts_summary = f"{len(intern_jobs)} postings"
+        counts_summary = f"{intern_total} postings"
 
     timestamps = [
         ts
@@ -506,6 +521,69 @@ def render(
         cta_powered=cta_url("powered_by"),
     )
     return header + "".join(body) + footer
+
+
+def render(
+    intern_payload: dict,
+    intern_jobs: list[dict],
+    intern_url: str,
+    new_grad_payload: dict | None = None,
+    new_grad_jobs: list[dict] | None = None,
+    new_grad_url: str = DEFAULT_NEW_GRAD_URL,
+    max_bytes: int = MAX_README_BYTES,
+) -> str:
+    """Render README.md within GitHub's 512 KiB rendering ceiling, keeping a balanced split when both feeds are large."""
+    new_grad_jobs = new_grad_jobs or []
+    i_total = len(intern_jobs)
+    ng_total = len(new_grad_jobs)
+    full = _render_once(
+        intern_payload, intern_jobs, i_total, intern_url,
+        new_grad_payload, new_grad_jobs, ng_total, new_grad_url,
+    )
+    if len(full.encode("utf-8")) <= max_bytes:
+        return full
+
+    # Binary-search total inline rows (weighted ~60% internships / 40% new grad when both present)
+    # so README.md always renders both full internship AND 2027 new grad tables cleanly under 450 KB.
+    total = i_total + ng_total
+    lo, hi = 2, total
+    best = _render_once(
+        intern_payload, intern_jobs[: min(1, i_total)], i_total, intern_url,
+        new_grad_payload, new_grad_jobs[: min(1, ng_total)], ng_total, new_grad_url,
+    )
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        if i_total and ng_total:
+            i_n = min(i_total, max(1, int(mid * 0.6)))
+            ng_n = min(ng_total, max(1, mid - i_n))
+            if i_n + ng_n < mid:
+                if i_n < i_total:
+                    i_n = min(i_total, mid - ng_n)
+                elif ng_n < ng_total:
+                    ng_n = min(ng_total, mid - i_n)
+        elif i_total:
+            i_n, ng_n = min(i_total, mid), 0
+        else:
+            i_n, ng_n = 0, min(ng_total, mid)
+        cand = _render_once(
+            intern_payload, intern_jobs[:i_n], i_total, intern_url,
+            new_grad_payload, new_grad_jobs[:ng_n], ng_total, new_grad_url,
+        )
+        if len(cand.encode("utf-8")) <= max_bytes:
+            best = cand
+            lo = mid + 1
+        else:
+            hi = mid - 1
+    return best
+
+
+def render_internships_full(intern_payload: dict, intern_jobs: list[dict], intern_url: str) -> str:
+    """Render the full internships archive page (INTERNSHIPS_ALL.md), always under 450 KB."""
+    return render(
+        intern_payload, intern_jobs, intern_url,
+        new_grad_payload=None, new_grad_jobs=[], new_grad_url=DEFAULT_NEW_GRAD_URL,
+        max_bytes=MAX_README_BYTES,
+    )
 
 
 def read_text(path: str) -> str | None:
@@ -650,7 +728,13 @@ def main(argv: list[str]) -> int:
         log(f"no change: {total} postings ({len(intern_jobs)} internships, {len(ng_jobs)} 2027 new grad), README already current")
     else:
         write_text(args.readme, text)
-        log(f"wrote {args.readme}: {total} postings ({len(intern_jobs)} internships, {len(ng_jobs)} 2027 new grad)")
+        log(f"wrote {args.readme}: {total} postings ({len(intern_jobs)} internships, {len(ng_jobs)} 2027 new grad, {len(text.encode('utf-8')):,} bytes)")
+    if intern_jobs and "INTERNSHIPS_ALL.md" in text:
+        full_intern_path = os.path.join(os.path.dirname(args.readme) or ".", "INTERNSHIPS_ALL.md")
+        full_intern_text = render_internships_full(intern_payload, intern_jobs, args.url)
+        if read_text(full_intern_path) != full_intern_text:
+            write_text(full_intern_path, full_intern_text)
+            log(f"wrote {full_intern_path}: {len(intern_jobs)} internships ({len(full_intern_text.encode('utf-8')):,} bytes)")
     if intern_etag_out:
         write_text(args.etag_file, RENDER_VERSION + " " + intern_etag_out.strip() + "\n")
     if ng_etag_out:

@@ -148,6 +148,48 @@ class UpdateReadmeTests(unittest.TestCase):
                 self.assertEqual(rc, 0)
             self.assertEqual(ur.read_text(readme), "KEEP ME\n")
 
+    def test_large_dual_feed_stays_under_github_512kb_limit(self) -> None:
+        intern_jobs = ur.clean_jobs({
+            "jobs": [
+                {
+                    "id": f"00000000-0000-4000-8000-{i:012d}",
+                    "title": f"Software Engineering Intern Summer 2027 - Team {i}",
+                    "company": f"Example Corp {i}",
+                    "location": "San Francisco, CA",
+                    "posted_at": "2026-12-30T12:00:00Z",
+                    "url": f"https://jobbie.bot/discover/intern-{i}",
+                    "apply_url": f"https://boards.greenhouse.io/example/jobs/{2000000 + i}",
+                    "salary": "$90K – $110K/yr",
+                }
+                for i in range(1000)
+            ]
+        }, apply_utm_content="row_apply")
+        ng_jobs = ur.clean_jobs({
+            "jobs": [
+                {
+                    "id": f"20000000-0000-4000-8000-{i:012d}",
+                    "title": f"Software Engineer New Grad 2027 - Team {i}",
+                    "company": f"Example Tech {i}",
+                    "location": "New York, NY",
+                    "posted_at": "2026-12-30T12:00:00Z",
+                    "url": f"https://jobbie.bot/discover/ng-{i}",
+                    "apply_url": f"https://boards.greenhouse.io/example/jobs/{3000000 + i}",
+                    "salary": "$140K – $180K/yr",
+                }
+                for i in range(1000)
+            ]
+        }, apply_utm_content="row_apply_new_grad")
+        out = ur.render(
+            {"generated_at": "2026-12-30T12:00:00Z"}, intern_jobs, ur.DEFAULT_URL,
+            new_grad_payload={"generated_at": "2026-12-30T12:00:00Z"},
+            new_grad_jobs=ng_jobs, new_grad_url=ur.DEFAULT_NEW_GRAD_URL,
+        )
+        self.assertLessEqual(len(out.encode("utf-8")), ur.MAX_README_BYTES)
+        self.assertIn("## Software Engineering, Data & Tech Internships", out)
+        self.assertIn("## 2027 New Grad Roles", out)
+        self.assertIn("INTERNSHIPS_ALL.md", out)
+        self.assertIn("## FAQ", out)
+
 
 if __name__ == "__main__":
     unittest.main()
